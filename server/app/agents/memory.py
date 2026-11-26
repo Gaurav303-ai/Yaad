@@ -1,8 +1,10 @@
 """Structured decision-memory retrieval and persistence."""
 
 import re
+from uuid import UUID
 
-from pydantic import TypeAdapter
+from pydantic import BaseModel, TypeAdapter
+from postgrest.exceptions import APIError
 from supabase import AsyncClient
 
 from app.core.embeddings import embed_text
@@ -28,6 +30,17 @@ _TOPIC_STOP_WORDS = {
     "vendor",
 }
 _DECISIONS = TypeAdapter(list[Decision])
+
+
+class _StoredDecisionIdentity(BaseModel):
+    """Fields used to preserve an existing memory decision during retries."""
+
+    id: UUID
+    status: str
+    supersedes_id: UUID | None = None
+
+
+_STORED_DECISION_IDENTITIES = TypeAdapter(list[_StoredDecisionIdentity])
 
 
 def _topic_tokens(topic: str) -> set[str]:
@@ -93,7 +106,7 @@ async def update_memory(
     supabase: AsyncClient,
     decision: Decision,
 ) -> Decision:
-    """Persist a decision and its optional embedding in the decision ledger."""
+    """Persist a decision idempotently without resetting its review state."""
     if decision.meeting_id is None:
         raise ValueError("A meeting ID is required before a decision can enter memory.")
     embedding = decision.embedding or await embed_text(
@@ -111,7 +124,45 @@ async def update_memory(
     }
     if embedding is not None:
         values["embedding"] = embedding
-    response = await supabase.table("decisions").insert(values).execute()
+
+    async def update_existing(existing_id: UUID) -> Decision:
+        response = await (
+            supabase.table("decisions")
+            .update(values)
+            .eq("id", str(existing_id))
+            .select("id,topic,statement,meeting_id,meeting_date,deadline,source_quote,speaker")
+            .execute()
+        )
+        updated = _DECISIONS.validate_python(response.data)
+        if len(updated) != 1:
+            raise RuntimeError("Supabase did not return the updated decision.")
+        return updated[0]
+
+    identity_query = (
+        supabase.table("decisions")
+        .select("id,status,supersedes_id")
+        .eq("meeting_id", str(decision.meeting_id))
+        .eq("topic", decision.topic)
+        .eq("source_quote", decision.source_quote)
+    )
+    existing = _STORED_DECISION_IDENTITIES.validate_python(
+        (await identity_query.execute()).data
+    )
+    if existing:
+        return await update_existing(existing[0].id)
+
+    try:
+        response = await supabase.table("decisions").insert(values).execute()
+    except APIError as error:
+        if error.code != "23505":
+            raise
+        existing = _STORED_DECISION_IDENTITIES.validate_python(
+            (await identity_query.execute()).data
+        )
+        if not existing:
+            raise
+        return await update_existing(existing[0].id)
+
     inserted = _DECISIONS.validate_python(response.data)
     if len(inserted) != 1:
         raise RuntimeError("Supabase did not return the saved decision.")

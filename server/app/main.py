@@ -19,10 +19,12 @@ from app.core.dates import INDIA_TIMEZONE
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
+async def lifespan(application: FastAPI) -> AsyncGenerator[None, None]:
     """Create shared service clients and start the background scheduler."""
     supabase_admin = await create_supabase_admin()
-    app.state.supabase_admin = supabase_admin
+    application.state.supabase_admin = supabase_admin
+    application.state.meeting_processing_tasks = {}
+    application.state.meeting_processing_locks = {}
     scheduler.add_job(
         send_due_reminders,
         "interval",
@@ -46,6 +48,11 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
         yield
     finally:
         scheduler.shutdown(wait=False)
+        processing_tasks = list(application.state.meeting_processing_tasks.values())
+        for task in processing_tasks:
+            task.cancel()
+        if processing_tasks:
+            await asyncio.gather(*processing_tasks, return_exceptions=True)
         if telegram_task is not None:
             telegram_task.cancel()
             try:

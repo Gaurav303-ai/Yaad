@@ -5,6 +5,7 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
+from postgrest.exceptions import APIError
 from supabase import AsyncClient
 
 from app.agents.memory import find_related_decisions, update_memory
@@ -75,9 +76,34 @@ async def detect_conflicts(
             "label": assessment.label,
             "explanation": assessment.explanation,
         }
-        response = await supabase.table("conflicts").insert(values).execute()
-        if len(response.data) != 1:
-            raise RuntimeError("Supabase did not return the saved conflict.")
+        conflict_query = (
+            supabase.table("conflicts")
+            .select("id")
+            .eq("new_item_id", str(new_item_id))
+            .eq("old_decision_id", str(earlier.id))
+        )
+        existing = await conflict_query.execute()
+        if existing.data:
+            await (
+                supabase.table("conflicts")
+                .update(values)
+                .eq("new_item_id", str(new_item_id))
+                .eq("old_decision_id", str(earlier.id))
+                .execute()
+            )
+        else:
+            try:
+                await supabase.table("conflicts").insert(values).execute()
+            except APIError as error:
+                if error.code != "23505":
+                    raise
+                await (
+                    supabase.table("conflicts")
+                    .update(values)
+                    .eq("new_item_id", str(new_item_id))
+                    .eq("old_decision_id", str(earlier.id))
+                    .execute()
+                )
         conflicts.append(
             Conflict(
                 new_item_id=new_item_id,

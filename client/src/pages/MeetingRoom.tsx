@@ -59,6 +59,19 @@ export function MeetingRoom(): JSX.Element {
     }
   }, [meetingId])
 
+  const refreshMeetingState = useCallback((): void => {
+    if (!meetingId) return
+    void apiRequest<MeetingDetail>(`/api/meetings/${meetingId}`)
+      .then((result) => {
+        setDetail(result)
+        setSegments(result.segments)
+        setItems(result.items)
+      })
+      .catch((requestError: unknown) => {
+        setError(requestError instanceof Error ? requestError.message : 'Could not refresh meeting status.')
+      })
+  }, [meetingId])
+
   useEffect(() => {
     void loadMeeting()
     return () => streamRef.current?.close()
@@ -73,8 +86,12 @@ export function MeetingRoom(): JSX.Element {
     setError(null)
     setReplaying(true)
     setActivity('Opening live replay…')
+    setDetail((current) => current
+      ? { ...current, meeting: { ...current.meeting, status: 'processing', processing_error: null } }
+      : current)
     const stream = new EventSource(apiUrl(`/api/meetings/${meetingId}/replay`))
     streamRef.current = stream
+    let serverErrorReceived = false
 
     stream.addEventListener('agent', (event: MessageEvent<string>) => {
       const message = eventData<{ message: string }>(event).message
@@ -82,11 +99,15 @@ export function MeetingRoom(): JSX.Element {
     })
     stream.addEventListener('segment', (event: MessageEvent<string>) => {
       const segment = eventData<TranscriptSegment>(event)
-      setSegments((current) => [...current, segment])
+      setSegments((current) => current.some((existing) => existing.order === segment.order)
+        ? current
+        : [...current, segment].sort((first, second) => first.order - second.order))
     })
     stream.addEventListener('item', (event: MessageEvent<string>) => {
       const item = eventData<MeetingItem>(event)
-      setItems((current) => [...current, item])
+      setItems((current) => current.some((existing) => existing.id === item.id)
+        ? current
+        : [...current, item])
       setActivity(`Verified “${item.topic}” with its source quote`)
     })
     stream.addEventListener('conflicts', (event: MessageEvent<string>) => {
@@ -94,10 +115,12 @@ export function MeetingRoom(): JSX.Element {
     })
     stream.addEventListener('error', (event: MessageEvent<string>) => {
       if (!event.data) return
+      serverErrorReceived = true
       const message = eventData<{ message: string }>(event).message
       setError(message)
       setReplaying(false)
       stream.close()
+      refreshMeetingState()
     })
     stream.addEventListener('complete', () => {
       setActivity('Replay complete · extraction saved to the review queue')
@@ -106,9 +129,15 @@ export function MeetingRoom(): JSX.Element {
       void loadMeeting()
     })
     stream.onerror = () => {
+      if (serverErrorReceived) return
+      if (stream.readyState === EventSource.CONNECTING) {
+        setActivity('Connection interrupted · reconnecting to saved processing status')
+        return
+      }
       if (stream.readyState === EventSource.CLOSED) {
-        setError('Live replay connection closed before completion. Try replaying again.')
+        setError('Live replay connection closed before completion. Meeting status has been refreshed.')
         setReplaying(false)
+        refreshMeetingState()
       }
     }
   }

@@ -5,6 +5,8 @@ export interface Meeting {
   attendees: string[]
   raw_transcript: string
   status: string
+  processing_stage: string | null
+  processing_error: string | null
   created_at: string
 }
 

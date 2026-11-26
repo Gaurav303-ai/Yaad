@@ -50,8 +50,10 @@ In the Supabase Dashboard, open **SQL Editor** and run these committed migration
 2. `supabase/migrations/0002_core_schema.sql`
 3. `supabase/migrations/0003_conflict_memory.sql`
 4. `supabase/migrations/0004_digests_reliability.sql`
+5. `supabase/migrations/0005_processing_reliability.sql`
+6. `supabase/migrations/0006_item_processing_key_topic.sql`
 
-The second migration creates the project tables and seeds Priya, Rahul, Amit, and Neha. Run the third migration before using `POST /api/meetings/{meeting_id}/process`; it adds decision metadata and the pgvector search function. Run the fourth before enabling completion tracking or digest previews; it adds reliability accounting and the reviewable digest table. The API uses the server-only `SUPABASE_SECRET_KEY`; no database secret is exposed to the browser.
+The second migration creates the project tables and seeds Priya, Rahul, Amit, and Neha. Run the third migration before using `POST /api/meetings/{meeting_id}/process`; it adds decision metadata and the pgvector search function. Run the fourth before enabling completion tracking or digest previews; it adds reliability accounting and the reviewable digest table. Run the fifth before deploying background meeting processing; it adds recoverable processing state, item idempotency keys, and uniqueness constraints for memory and conflicts. The sixth refines item keys to include the topic. Existing rows are preserved; retries reuse matching items or receive a distinct legacy key. The migrations do not delete or merge user data. The API uses the server-only `SUPABASE_SECRET_KEY`; no database secret is exposed to the browser.
 
 ## Environment variables
 
